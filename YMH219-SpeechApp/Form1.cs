@@ -360,9 +360,15 @@ namespace YMH219_SpeechApp
         {
             if (e.Index < 0 || e.Index >= lstHistory.Items.Count) return;
 
-            e.DrawBackground();
             Graphics g = e.Graphics;
             g.SmoothingMode = SmoothingMode.AntiAlias;
+
+            // Varsayılan koyu mavi seçim yerine yumuşak vurgu arka planı çiz
+            bool isSelected = (e.State & DrawItemState.Selected) == DrawItemState.Selected;
+            using (SolidBrush bgBrush = new SolidBrush(isSelected ? Color.FromArgb(241, 245, 249) : Color.White))
+            {
+                g.FillRectangle(bgBrush, e.Bounds);
+            }
 
             if (lstHistory.Items[e.Index] is SpeechRecord record)
             {
@@ -404,13 +410,16 @@ namespace YMH219_SpeechApp
 
                 x += typeRect.Width + 10;
 
-                // 3. Mesaj Metni
-                Rectangle textRect = new Rectangle(x, y + 3, e.Bounds.Right - x - 6, badgeHeight);
-                TextRenderer.DrawText(g, record.Text, e.Font, textRect, Color.FromArgb(30, 41, 59),
-                    TextFormatFlags.EndEllipsis | TextFormatFlags.NoPrefix);
+                // 3. Çok satırlı metni tek satıra normalize et ve taşmayı engelle
+                string singleLineText = string.Join(" / ",
+                    record.Text.Split(new[] { "\r\n", "\r", "\n" }, StringSplitOptions.RemoveEmptyEntries)
+                               .Select(line => line.Trim()));
+
+                Rectangle textRect = new Rectangle(x, y + 3, e.Bounds.Right - x - 8, badgeHeight);
+                TextRenderer.DrawText(g, singleLineText, e.Font, textRect, Color.FromArgb(30, 41, 59),
+                    TextFormatFlags.SingleLine | TextFormatFlags.EndEllipsis | TextFormatFlags.NoPrefix);
             }
         }
-
         private static GraphicsPath CreateRoundedRect(Rectangle bounds, int radius)
         {
             int d = radius * 2;
@@ -614,6 +623,13 @@ namespace YMH219_SpeechApp
             {
                 _ttsService.Dispose();
                 _sttService.Dispose();
+            };
+            lstHistory.DoubleClick += (s, e) =>
+            {
+                if (lstHistory.SelectedItem is SpeechRecord rec)
+                {
+                    MessageBox.Show(rec.Text, $"{rec.DirectionBadge} • {rec.TimeBadge}", MessageBoxButtons.OK, MessageBoxIcon.Information);
+                }
             };
         }
 
