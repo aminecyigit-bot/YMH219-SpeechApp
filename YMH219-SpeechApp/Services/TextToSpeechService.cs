@@ -93,6 +93,21 @@ namespace YMH219_SpeechApp.Services
                 OnStatusChanged?.Invoke("Okuma durduruldu.");
             }
         }
+        public void SaveToWaveFile(string text, string filePath)
+        {
+            if (string.IsNullOrWhiteSpace(text))
+                throw new ArgumentException("Kaydedilecek metin boş olamaz.");
+
+            if (_synthesizer.State != SynthesizerState.Ready)
+            {
+                _synthesizer.SpeakAsyncCancelAll();
+            }
+
+            _synthesizer.SetOutputToWaveFile(filePath);
+            _synthesizer.Speak(text);
+            _synthesizer.SetOutputToDefaultAudioDevice();
+            OnStatusChanged?.Invoke("Ses dosyası (.wav) kaydedildi.");
+        }
 
         public void Dispose()
         {

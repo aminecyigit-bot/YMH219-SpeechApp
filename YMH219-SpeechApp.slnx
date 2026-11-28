@@ -1,3 +1,9 @@
 <Solution>
-  <Project Path="YMH219-SpeechApp/YMH219-SpeechApp.csproj" />
+  <Configurations>
+    <Platform Name="Any CPU" />
+    <Platform Name="x64" />
+  </Configurations>
+  <Project Path="YMH219-SpeechApp/YMH219-SpeechApp.csproj">
+    <Platform Solution="*|x64" Project="x64" />
+  </Project>
 </Solution>

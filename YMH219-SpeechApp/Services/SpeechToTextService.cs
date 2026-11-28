@@ -1,15 +1,19 @@
 ﻿using System;
-using System.Globalization;
-using System.Linq;
-using System.Speech.Recognition;
+using System.IO;
+using System.Text.Json;
+using NAudio.Wave;
+using Vosk;
 
 namespace YMH219_SpeechApp.Services
 {
     public class SpeechToTextService : IDisposable
     {
-        private SpeechRecognitionEngine? _recognizer;
+        private Model? _model;
+        private VoskRecognizer? _recognizer;
+        private WaveInEvent? _waveIn;
+
         public bool IsListening { get; private set; }
-        public string ActiveCultureName { get; private set; } = "Yok";
+        public string ActiveCultureName { get; private set; } = "Türkçe (tr-TR - Vosk Offline)";
 
         public event Action<string>? OnSpeechRecognized;
         public event Action<string>? OnSpeechHypothesized;
@@ -20,99 +24,134 @@ namespace YMH219_SpeechApp.Services
         {
             try
             {
-                var installedRecognizers = SpeechRecognitionEngine.InstalledRecognizers();
-                if (installedRecognizers.Count == 0)
+                Vosk.Vosk.SetLogLevel(-1); // Konsol log kalabalığını kapat
+
+                string modelPath = Path.Combine(AppDomain.CurrentDomain.BaseDirectory, "vosk-model-small-tr-0.3");
+                if (!Directory.Exists(modelPath))
                 {
-                    OnError?.Invoke("Sistemde yüklü bir Windows Konuşma Tanıma (Speech Recognition) dil paketi bulunamadı.");
+                    OnError?.Invoke($"Türkçe konuşma modeli bulunamadı.\nLütfen 'vosk-model-small-tr-0.3' klasörünü şu dizine kopyalayın:\n{AppDomain.CurrentDomain.BaseDirectory}");
                     return false;
                 }
 
-                // Önce Türkçe varsa onu, yoksa sistem dilini, o da yoksa yüklü ilk tanıma motorunu seç
-                RecognizerInfo? selectedInfo =
-                    installedRecognizers.FirstOrDefault(r => r.Culture.Name.StartsWith("tr", StringComparison.OrdinalIgnoreCase))
-                    ?? installedRecognizers.FirstOrDefault(r => r.Culture.Equals(CultureInfo.CurrentUICulture))
-                    ?? installedRecognizers[0];
+                _model ??= new Model(modelPath);
+                _recognizer?.Dispose();
+                _recognizer = new VoskRecognizer(_model, 16000.0f);
 
-                _recognizer = new SpeechRecognitionEngine(selectedInfo);
-                ActiveCultureName = $"{selectedInfo.Culture.DisplayName} ({selectedInfo.Culture.Name})";
-
-                _recognizer.LoadGrammar(new DictationGrammar());
-                _recognizer.SetInputToDefaultAudioDevice();
-
-                _recognizer.SpeechRecognized += (s, e) =>
+                if (WaveInEvent.DeviceCount == 0)
                 {
-                    if (!string.IsNullOrWhiteSpace(e.Result?.Text))
-                    {
-                        OnSpeechRecognized?.Invoke(e.Result.Text);
-                    }
+                    OnError?.Invoke("Sistemde kullanılabilir bir mikrofon cihazı bulunamadı.");
+                    return false;
+                }
+
+                _waveIn?.Dispose();
+                _waveIn = new WaveInEvent
+                {
+                    DeviceNumber = 0,
+                    WaveFormat = new WaveFormat(16000, 16, 1), // 16kHz, 16-bit, Mono
+                    BufferMilliseconds = 250
                 };
 
-                _recognizer.SpeechHypothesized += (s, e) =>
+                _waveIn.DataAvailable += OnAudioDataAvailable;
+                _waveIn.RecordingStopped += (s, e) =>
                 {
-                    if (!string.IsNullOrWhiteSpace(e.Result?.Text))
-                    {
-                        OnSpeechHypothesized?.Invoke(e.Result.Text);
-                    }
-                };
-
-                _recognizer.RecognizeCompleted += (s, e) =>
-                {
-                    if (e.Error != null)
+                    if (e.Exception != null)
                     {
                         IsListening = false;
-                        OnError?.Invoke($"Konuşma tanıma hatası: {e.Error.Message}");
+                        OnError?.Invoke($"Mikrofon kaydı kesildi: {e.Exception.Message}");
                     }
                 };
 
                 return true;
             }
-            catch (InvalidOperationException)
-            {
-                OnError?.Invoke("Varsayılan mikrofon cihazına erişilemedi. Lütfen mikrofon bağlantısını ve Windows gizlilik izinlerini kontrol edin.");
-                return false;
-            }
             catch (Exception ex)
             {
-                OnError?.Invoke($"Konuşma tanıma altyapısı başlatılamadı: {ex.Message}");
+                OnError?.Invoke($"Türkçe konuşma tanıma altyapısı başlatılamadı: {ex.Message}");
                 return false;
             }
+        }
+
+        private void OnAudioDataAvailable(object? sender, WaveInEventArgs e)
+        {
+            if (_recognizer == null || !IsListening) return;
+
+            try
+            {
+                if (_recognizer.AcceptWaveform(e.Buffer, e.BytesRecorded))
+                {
+                    string resultJson = _recognizer.Result();
+                    string text = ExtractJsonField(resultJson, "text");
+                    if (!string.IsNullOrWhiteSpace(text))
+                    {
+                        OnSpeechRecognized?.Invoke(text);
+                    }
+                }
+                else
+                {
+                    string partialJson = _recognizer.PartialResult();
+                    string partial = ExtractJsonField(partialJson, "partial");
+                    if (!string.IsNullOrWhiteSpace(partial))
+                    {
+                        OnSpeechHypothesized?.Invoke(partial);
+                    }
+                }
+            }
+            catch { }
+        }
+
+        private static string ExtractJsonField(string json, string fieldName)
+        {
+            try
+            {
+                using JsonDocument doc = JsonDocument.Parse(json);
+                if (doc.RootElement.TryGetProperty(fieldName, out JsonElement prop))
+                {
+                    return prop.GetString() ?? string.Empty;
+                }
+            }
+            catch { }
+            return string.Empty;
         }
 
         public void StartListening()
         {
             if (IsListening) return;
 
-            if (_recognizer == null && !InitializeEngine())
+            if ((_recognizer == null || _waveIn == null) && !InitializeEngine())
             {
                 return;
             }
 
             try
             {
-                _recognizer!.RecognizeAsync(RecognizeMode.Multiple);
+                _waveIn!.StartRecording();
                 IsListening = true;
                 OnStatusChanged?.Invoke($"Mikrofon dinleniyor... [Dil: {ActiveCultureName}]");
-            }
-            catch (InvalidOperationException)
-            {
-                IsListening = false;
-                OnError?.Invoke("Mikrofon bulunamadı veya başka bir uygulama tarafından kullanılıyor.");
             }
             catch (Exception ex)
             {
                 IsListening = false;
-                OnError?.Invoke($"Dinleme başlatılırken hata oluştu: {ex.Message}");
+                OnError?.Invoke($"Mikrofon başlatılamadı: {ex.Message}");
             }
         }
 
         public void StopListening()
         {
-            if (!IsListening || _recognizer == null) return;
+            if (!IsListening) return;
 
             try
             {
-                _recognizer.RecognizeAsyncCancel();
                 IsListening = false;
+                _waveIn?.StopRecording();
+
+                if (_recognizer != null)
+                {
+                    string finalText = ExtractJsonField(_recognizer.FinalResult(), "text");
+                    if (!string.IsNullOrWhiteSpace(finalText))
+                    {
+                        OnSpeechRecognized?.Invoke(finalText);
+                    }
+                }
+
                 OnStatusChanged?.Invoke("Mikrofon dinleme durduruldu.");
             }
             catch (Exception ex)
@@ -125,11 +164,11 @@ namespace YMH219_SpeechApp.Services
         {
             try
             {
-                if (_recognizer != null)
-                {
-                    _recognizer.RecognizeAsyncCancel();
-                    _recognizer.Dispose();
-                }
+                IsListening = false;
+                _waveIn?.StopRecording();
+                _waveIn?.Dispose();
+                _recognizer?.Dispose();
+                _model?.Dispose();
             }
             catch { }
         }

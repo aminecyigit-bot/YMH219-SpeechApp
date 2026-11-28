@@ -14,10 +14,12 @@ namespace YMH219_SpeechApp.Models
         public string Text { get; set; } = string.Empty;
         public DateTime Timestamp { get; set; } = DateTime.Now;
 
+        public string TimeBadge => Timestamp.ToString("HH:mm:ss");
+        public string DirectionBadge => Direction == SpeechDirection.TextToSpeech ? "TTS • Okuma" : "STT • Dinleme";
+
         public string FormatForList()
         {
-            string label = Direction == SpeechDirection.TextToSpeech ? "TTS (Okuma)" : "STT (Dinleme)";
-            return $"[{Timestamp:HH:mm:ss}] [{label}] {Text}";
+            return $"[{TimeBadge}] [{DirectionBadge}] {Text}";
         }
     }
 }
